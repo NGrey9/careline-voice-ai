@@ -1,0 +1,14 @@
+{
+  "name": "careline-voice-ai",
+  "version": "1.0.0",
+  "description": "CareLine AI — Multilingual Clinical Intake, Deterministic Red-Flag Triage & DTMF-Verified Rx Refill Voice AI Agent for Twilio ConversationRelay",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test tests/careline.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
