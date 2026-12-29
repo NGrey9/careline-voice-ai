@@ -1,5 +1,9 @@
 import { redactPhi } from '../engine/phi_redactor.mjs';
 import {
+  computeTwilioSignatureBrowser,
+  verifyTwilioSignatureBrowser,
+} from '../engine/twilio_sig_browser.mjs';
+import {
   DEMO_PATIENTS,
   RED_FLAG_RULES,
   buildFhirHandoff,
@@ -13,12 +17,23 @@ import {
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 
+const STREAM_CHUNKS = [
+  'CareLine Clinical Triage. ',
+  'I can check your active Lisinopril 10mg refill ',
+  'once you enter your 8-digit date of birth ',
+  'quietly on your telephone keypad. ',
+  'If you are experiencing chest pain or shortness of breath, interrupt me immediately.',
+];
+
 const state = {
   session: createCallSession({ patientId: 'PT_4821', language: 'en-US' }),
   wireFrames: [],
-  ws: null,
-  wsConnected: false,
+  wireFilter: 'all',
   speakingTimer: null,
+  streamAbort: null,
+  streamTimer: null,
+  streamUtterance: '',
+  lastBargeMs: null,
 };
 
 function clearEl(node) {
@@ -48,16 +63,16 @@ function logWire(dir, frame, isAlert = false) {
 function drawWaveform(active = false, alert = false) {
   const svg = $('#wave-svg');
   clearEl(svg);
-  const bars = 26;
-  const color = alert ? '#dc2626' : active ? '#1d4ed8' : '#94a3b8';
-  for (let i = 0; i < bars; i++) {
-    const x = 4 + i * 8.2;
+  const bars = 24;
+  const color = alert ? '#991b1b' : active ? '#1e40af' : '#64748b';
+  for (let i = 0; i < bars; i += 1) {
+    const x = 4 + i * 8.8;
     const h = active ? 8 + ((i * 7 + (alert ? 11 : 5)) % 18) : 4 + ((i * 3) % 6);
     const y = (32 - h) / 2;
     const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     rect.setAttribute('x', x.toFixed(1));
     rect.setAttribute('y', y.toFixed(1));
-    rect.setAttribute('width', '4.2');
+    rect.setAttribute('width', '4.4');
     rect.setAttribute('height', String(h));
     rect.setAttribute('rx', '2');
     rect.setAttribute('fill', color);
@@ -70,16 +85,43 @@ function pulseSpeaking(label, isAlert = false) {
   drawWaveform(true, isAlert);
   $('#wave-status').textContent = label;
   state.speakingTimer = setTimeout(() => {
-    drawWaveform(false, isAlert);
-    $('#wave-status').textContent = isAlert ? '911 TRANSFER INITIATED · CALL HANDED OFF' : 'LISTENING · Ready for speech or DTMF';
+    if (state.streamAbort) return;
+    const isEmergency = Boolean(state.session.redFlag);
+    drawWaveform(false, isEmergency);
+    $('#wave-status').textContent = isEmergency
+      ? '911 TRANSFER INITIATED · CALL HANDED OFF'
+      : 'LISTENING · Ready for speech or DTMF';
   }, 1800);
+}
+
+function updateBargeGauge(latencyMs) {
+  const fill = $('#barge-fill');
+  const pill = $('#barge-latency-pill');
+  if (typeof latencyMs !== 'number' || Number.isNaN(latencyMs)) {
+    fill.style.width = '10%';
+    fill.className = 'barge-fill fast';
+    pill.textContent = 'SLA <300ms';
+    return;
+  }
+  const pct = Math.max(8, Math.min(100, (latencyMs / 300) * 100));
+  fill.style.width = `${pct.toFixed(0)}%`;
+  fill.className = latencyMs < 300 ? 'barge-fill fast' : 'barge-fill warn';
+  pill.textContent = `${latencyMs.toFixed(2)} ms (<300ms SLA)`;
+}
+
+function stopActiveStream() {
+  if (state.streamTimer) {
+    clearTimeout(state.streamTimer);
+    state.streamTimer = null;
+  }
+  state.streamAbort = null;
+  state.streamUtterance = '';
 }
 
 function renderAll() {
   const s = state.session;
   const patient = DEMO_PATIENTS[s.patientId] || DEMO_PATIENTS.PT_4821;
 
-  // KPIs
   const esiMap = {
     1: { text: 'ESI-1 911 ALERT', cls: 'kpi-val mono crimson', pill: 'LEVEL 1 · 911 EMERGENCY', badge: 'badge crimson', sub: s.redFlag?.label || 'Immediate 911' },
     2: { text: 'ESI-2 EMERGENT', cls: 'kpi-val mono crimson', pill: 'LEVEL 2 · EMERGENT', badge: 'badge crimson', sub: s.redFlag?.label || 'Urgent 911' },
@@ -121,21 +163,28 @@ function renderAll() {
     $('#dtmf-pill').className = 'badge cobalt';
   }
 
-  $('#kpi-barge-sub').textContent = `${s.bargeInCount} interrupt${s.bargeInCount === 1 ? '' : 's'} · AbortCtrl`;
+  if (typeof state.lastBargeMs === 'number') {
+    $('#kpi-barge').textContent = `${state.lastBargeMs.toFixed(2)} ms`;
+    $('#kpi-barge').className = 'kpi-val mono teal';
+    $('#kpi-barge-sub').textContent = `${s.bargeInCount} interrupt${s.bargeInCount === 1 ? '' : 's'} · <300ms SLA`;
+  } else {
+    $('#kpi-barge').textContent = 'READY (<300ms)';
+    $('#kpi-barge').className = 'kpi-val mono cobalt';
+    $('#kpi-barge-sub').textContent = `${s.bargeInCount} interrupts · AbortCtrl`;
+  }
+
   $('#kpi-phi').textContent = `${s.redactionsTotal} Scrubbed`;
   const shortMed = patient.activeRx.medication.split(' ').slice(0, 2).join(' ');
   $('#patient-strip').textContent = `DEMO FIXTURE · ${patient.id} · ${patient.displayName.split(' ')[0]} · ${shortMed} · DOB ${patient.dobDigits}`;
 
-  // DOB pips
   const pips = $('#dob-pips');
   clearEl(pips);
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 8; i += 1) {
     const filled = s.dobVerified || i < s.dtmfBuffer.length;
     const cls = s.dobVerified ? 'dob-pip verified' : filled ? 'dob-pip filled' : 'dob-pip';
     pips.appendChild(el('div', { class: cls }, filled ? '•' : ''));
   }
 
-  // Transcript
   const box = $('#transcript-box');
   clearEl(box);
   for (const m of s.transcript) {
@@ -154,7 +203,6 @@ function renderAll() {
   }
   box.scrollTop = box.scrollHeight;
 
-  // TwiML & FHIR Handoff
   const host = window.location.host || 'careline-demo.example.com';
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   $('#twiml-preview').textContent =
@@ -165,8 +213,11 @@ function renderAll() {
 function renderWire() {
   const box = $('#wire-log');
   clearEl(box);
-  $('#wire-count-pill').textContent = `${state.wireFrames.length} FRAMES`;
-  for (const item of state.wireFrames.slice(-40)) {
+  const filtered = state.wireFilter === 'all'
+    ? state.wireFrames
+    : state.wireFrames.filter((item) => item.frame && item.frame.type === state.wireFilter);
+  $('#wire-count-pill').textContent = `${filtered.length} / ${state.wireFrames.length} FRAMES`;
+  for (const item of filtered.slice(-50)) {
     const cls = `wire-entry ${item.dir === 'OUT' ? 'out' : ''} ${item.isAlert ? 'alert' : ''}`;
     box.appendChild(el('div', { class: cls }, `[${item.ts}] ${item.dir} ${JSON.stringify(item.frame)}`));
   }
@@ -199,9 +250,124 @@ function runPhiPlayground() {
     : '0 SCRUBBED · CLEAN';
 }
 
+function parseHmacParams() {
+  const raw = $('#hmac-params').value.trim();
+  if (!raw) return { ok: true, params: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Form Params must be a JSON object' };
+    }
+    return { ok: true, params: parsed };
+  } catch {
+    return { ok: false, error: 'Malformed Form Params JSON' };
+  }
+}
+
+function renderHmacVerdict(ok, pillText, verdictText, baseString) {
+  const pill = $('#hmac-status-pill');
+  const verdict = $('#hmac-verdict');
+  const baseBox = $('#hmac-base-preview');
+  pill.textContent = pillText;
+  pill.className = ok ? 'badge teal' : 'badge crimson';
+  verdict.textContent = verdictText;
+  verdict.className = ok ? 'hmac-verdict ok mono' : 'hmac-verdict fail mono';
+  baseBox.textContent = `Canonical Base: ${baseString}`;
+}
+
+async function computeAndVerifyHmac() {
+  const url = $('#hmac-url').value.trim();
+  const token = $('#hmac-token').value;
+  const parsed = parseHmacParams();
+  if (!parsed.ok) {
+    renderHmacVerdict(false, 'INVALID JSON', `REJECTED · ${parsed.error}`, '(invalid JSON params)');
+    return;
+  }
+  const params = { ...parsed.params };
+  if (typeof params.CallSid === 'string' && (params.CallSid.endsWith('_TAMPERED') || params.CallSid.endsWith('_FORGED'))) {
+    params.CallSid = 'CA9901842a';
+    $('#hmac-params').value = JSON.stringify(params);
+  }
+  const { signature, baseString } = await computeTwilioSignatureBrowser(token, url, params);
+  $('#hmac-sig').value = signature;
+  const check = await verifyTwilioSignatureBrowser({
+    authToken: token,
+    signature,
+    fullUrl: url,
+    formParams: params,
+  });
+  renderHmacVerdict(check.ok, check.ok ? 'VERIFIED · 200' : 'REJECTED · 403', `${check.ok ? 'VERIFIED' : 'REJECTED'} · ${check.reason}`, baseString);
+}
+
+async function verifyCurrentHmac() {
+  const url = $('#hmac-url').value.trim();
+  const token = $('#hmac-token').value;
+  const signature = $('#hmac-sig').value.trim();
+  const parsed = parseHmacParams();
+  if (!parsed.ok) {
+    renderHmacVerdict(false, 'INVALID JSON', `REJECTED · ${parsed.error}`, '(invalid JSON params)');
+    return;
+  }
+  const check = await verifyTwilioSignatureBrowser({
+    authToken: token,
+    signature,
+    fullUrl: url,
+    formParams: parsed.params,
+  });
+  renderHmacVerdict(
+    check.ok,
+    check.ok ? 'VERIFIED · 200' : 'REJECTED · 403',
+    `${check.ok ? 'VERIFIED' : 'REJECTED'} · ${check.reason}`,
+    check.baseString,
+  );
+}
+
+async function simulateTamperedHmac() {
+  const parsed = parseHmacParams();
+  const params = parsed.ok ? { ...parsed.params } : { CallSid: 'CA9901842a' };
+  const currentSid = typeof params.CallSid === 'string' ? params.CallSid : 'CA9901842a';
+  params.CallSid = currentSid.endsWith('_TAMPERED') ? 'CA9901842a_FORGED' : `${currentSid}_TAMPERED`;
+  $('#hmac-params').value = JSON.stringify(params);
+  await verifyCurrentHmac();
+}
+
+function startStreamingTtsDemo() {
+  stopActiveStream();
+  const ctrl = new AbortController();
+  state.streamAbort = ctrl;
+  state.streamUtterance = '';
+  let idx = 0;
+
+  const entry = { role: 'agent', text: '', lang: state.session.language };
+  state.session.transcript.push(entry);
+  drawWaveform(true, false);
+  $('#wave-status').textContent = 'STREAMING TTS CHUNKS · Click Interrupt Mid-Sentence now';
+
+  const emitNext = () => {
+    if (ctrl.signal.aborted) return;
+    const chunk = STREAM_CHUNKS[idx];
+    const isLast = idx === STREAM_CHUNKS.length - 1;
+    state.streamUtterance += chunk;
+    entry.text = state.streamUtterance;
+    logWire('OUT', { type: 'text', token: chunk, last: isLast });
+    renderAll();
+    idx += 1;
+    if (isLast) {
+      stopActiveStream();
+      pulseSpeaking('TTS STREAM COMPLETE · Listening');
+    } else {
+      state.streamTimer = setTimeout(emitNext, 450);
+    }
+  };
+  emitNext();
+}
+
 function startFreshCall({ patientId = 'PT_4821', language = 'en-US' } = {}) {
+  stopActiveStream();
   state.session = createCallSession({ patientId, language });
   state.wireFrames = [];
+  state.lastBargeMs = null;
+  updateBargeGauge(null);
   const greeting = getGreetingCopy(language);
   state.session.transcript.push({ role: 'agent', text: greeting, lang: language });
   logWire('IN', { type: 'setup', callSid: state.session.callSid, customParameters: { patientId, language } });
@@ -211,7 +377,8 @@ function startFreshCall({ patientId = 'PT_4821', language = 'en-US' } = {}) {
 }
 
 function sendVoicePrompt(text) {
-  const clean = String(text || '').trim();
+  stopActiveStream();
+  const clean = typeof text === 'string' ? text.trim() : '';
   if (!clean) return;
   const scrubPreview = redactPhi(clean, [DEMO_PATIENTS[state.session.patientId].dobDigits]);
   logWire('IN', { type: 'prompt', voicePrompt: scrubPreview.text, lang: state.session.language });
@@ -220,7 +387,10 @@ function sendVoicePrompt(text) {
     logWire('OUT', act, Boolean(res.redFlag));
   }
   renderAll();
-  pulseSpeaking(res.redFlag ? `RED-FLAG OVERRIDE (${res.redFlag.ruleId})` : `STREAMED RESPONSE (${state.session.language})`, Boolean(res.redFlag));
+  pulseSpeaking(
+    res.redFlag ? `RED-FLAG OVERRIDE (${res.redFlag.ruleId})` : `STREAMED RESPONSE (${state.session.language})`,
+    Boolean(res.redFlag),
+  );
 }
 
 function dialDigit(digit) {
@@ -236,10 +406,29 @@ function dialDigit(digit) {
 }
 
 function triggerBargeIn() {
-  logWire('IN', { type: 'interrupt', utteranceUntilInterrupt: 'CareLine Clinical Triage. This line is...' }, true);
-  handleInterrupt(state.session, 'CareLine Clinical Triage. This line is...');
+  const activeCtrl = state.streamAbort || new AbortController();
+  const partial = state.streamUtterance || 'CareLine Clinical Triage. I can check your active Lisinopril 10mg...';
+  if (!state.streamAbort) {
+    logWire('OUT', { type: 'text', token: partial, last: false });
+  }
+  const t0 = performance.now();
+  activeCtrl.abort();
+  stopActiveStream();
+  handleInterrupt(state.session, partial);
+  const elapsedMs = Math.max(0.05, performance.now() - t0);
+  state.lastBargeMs = elapsedMs;
+  logWire(
+    'IN',
+    {
+      type: 'interrupt',
+      utteranceUntilInterrupt: partial,
+      abortLatencyMs: Number(elapsedMs.toFixed(2)),
+    },
+    true,
+  );
+  updateBargeGauge(elapsedMs);
   renderAll();
-  pulseSpeaking('ABORTCONTROLLER FIRED (<5ms) · LISTENING', true);
+  pulseSpeaking(`ABORTED IN ${elapsedMs.toFixed(2)} ms · LISTENING`, true);
 }
 
 function runScenario(kind) {
@@ -274,6 +463,14 @@ function wireUi() {
     btn.addEventListener('click', () => runScenario(btn.dataset.scenario));
   });
 
+  $$('[data-wire-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.wireFilter = btn.dataset.wireFilter;
+      $$('[data-wire-filter]').forEach((b) => b.classList.toggle('active', b.dataset.wireFilter === state.wireFilter));
+      renderWire();
+    });
+  });
+
   $('#prompt-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const inp = $('#caller-input');
@@ -283,6 +480,7 @@ function wireUi() {
     sendVoicePrompt(val);
   });
 
+  $('#btn-stream-demo').addEventListener('click', startStreamingTtsDemo);
   $('#btn-barge-in').addEventListener('click', triggerBargeIn);
   $('#btn-reset-call').addEventListener('click', () => startFreshCall({ patientId: 'PT_4821', language: 'en-US' }));
 
@@ -297,6 +495,9 @@ function wireUi() {
   });
 
   $('#phi-test-input').addEventListener('input', runPhiPlayground);
+  $('#btn-hmac-sign').addEventListener('click', computeAndVerifyHmac);
+  $('#btn-hmac-tamper').addEventListener('click', simulateTamperedHmac);
+  $('#btn-hmac-verify').addEventListener('click', verifyCurrentHmac);
 
   $('#btn-copy-handoff').addEventListener('click', async () => {
     const btn = $('#btn-copy-handoff');
@@ -314,8 +515,8 @@ function init() {
   wireUi();
   renderSafetyMatrix();
   drawWaveform(false, false);
-  // Launch directly into the live Refill scenario with PHI phone auto-redaction visible on first paint!
   runScenario('refill');
+  computeAndVerifyHmac();
 }
 
 init();

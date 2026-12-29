@@ -13,7 +13,7 @@
     <header class="topbar">
       <div class="brand">
         <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-          <rect width="64" height="64" rx="16" fill="#1d4ed8"/>
+          <rect width="64" height="64" rx="16" fill="#1e40af"/>
           <path d="M11 34h10l5-14 8 26 6-16 4 4h9" stroke="#ffffff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
           <circle cx="51" cy="17" r="5" fill="#2dd4bf"/>
         </svg>
@@ -22,7 +22,7 @@
             <span class="brand-name">CareLine AI</span>
             <span class="brand-pill">TWILIO CONVERSATIONRELAY</span>
           </div>
-          <span class="brand-sub">Multilingual Clinical Triage · Red-Flag 911 Guardrail · Keypad DTMF DOB Verification</span>
+          <span class="brand-sub">Multilingual Clinical Triage · Red-Flag 911 Guardrail · Keypad DTMF DOB · HMAC-SHA1</span>
         </div>
       </div>
 
@@ -31,7 +31,7 @@
           <span class="dot cobalt"></span>Triage Console
         </button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="wire" id="tab-wire">
-          <span class="dot teal"></span>Wire &amp; TwiML
+          <span class="dot teal"></span>Wire &amp; HMAC
         </button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="safety" id="tab-safety">
           <span class="dot crimson"></span>PHI &amp; Safety
@@ -40,7 +40,7 @@
 
       <div class="conn-pill" id="conn-pill">
         <span class="pulse-dot"></span>
-        <span id="conn-mode-text">CLINICAL ENGINE READY</span>
+        <span id="conn-mode-text">OFFLINE SIMULATOR READY</span>
       </div>
     </header>
 
@@ -63,7 +63,7 @@
       </article>
       <article class="kpi-card kpi-wide-mobile">
         <span class="kpi-label">Barge-In Abort</span>
-        <span class="kpi-val mono cobalt" id="kpi-barge">&lt; 5 ms</span>
+        <span class="kpi-val mono cobalt" id="kpi-barge">READY (&lt;300ms)</span>
         <span class="kpi-meta" id="kpi-barge-sub">0 interrupts · AbortCtrl</span>
       </article>
       <article class="kpi-card kpi-wide-mobile">
@@ -82,23 +82,32 @@
             <div class="card-head">
               <div>
                 <h1 class="card-title">Live PSTN Voice Call &amp; Clinical Transcript</h1>
-                <p class="card-desc">Simulate real caller utterances, instant mid-sentence barge-in, or live EN ↔ ES ↔ VI language switches</p>
+                <p class="card-desc">Simulate caller utterances, live chunked TTS barge-in (&lt;300ms SLA), or instant EN ↔ ES ↔ VI switches</p>
               </div>
               <div class="scenario-chips" role="group" aria-label="Quick clinical scenarios">
                 <button class="chip-btn active" id="sc-refill" data-scenario="refill">Rx Refill (EN)</button>
-                <button class="chip-btn chip-danger" id="sc-cardiac" data-scenario="cardiac">⚡ 911 Chest Pain</button>
+                <button class="chip-btn chip-danger" id="sc-cardiac" data-scenario="cardiac">911 Chest Pain</button>
                 <button class="chip-btn" id="sc-pediatric" data-scenario="pediatric">Pediatric Fever (VI)</button>
               </div>
             </div>
 
-            <!-- Live Audio Stream / Barge-In Strip -->
+            <!-- Live Audio Stream / Barge-In Latency Strip -->
             <div class="wave-bar" id="wave-bar">
               <div class="wave-left">
                 <svg class="wave-svg" id="wave-svg" viewBox="0 0 220 32" aria-hidden="true"></svg>
-                <span class="wave-status mono" id="wave-status">IDLE · Awaiting caller utterance</span>
+                <div class="wave-telemetry">
+                  <span class="wave-status mono" id="wave-status">IDLE · Awaiting caller utterance</span>
+                  <div class="barge-meter" aria-label="Barge-in abort latency against 300ms SLA">
+                    <div class="barge-track">
+                      <div class="barge-fill" id="barge-fill"></div>
+                    </div>
+                    <span class="barge-label mono" id="barge-latency-pill">SLA &lt;300ms</span>
+                  </div>
+                </div>
               </div>
               <div class="wave-actions">
-                <button class="btn btn-crimson btn-sm" id="btn-barge-in">⚡ Barge-In Interrupt</button>
+                <button class="btn btn-ghost btn-sm" id="btn-stream-demo" title="Stream chunked TTS tokens so you can interrupt mid-sentence">Stream TTS</button>
+                <button class="btn btn-crimson btn-sm" id="btn-barge-in">Interrupt Mid-Sentence</button>
                 <button class="btn btn-ghost btn-sm" id="btn-reset-call">New Call</button>
               </div>
             </div>
@@ -136,7 +145,7 @@
                 <div class="esi-step" data-esi="5"><span class="mono">5</span><small>Info</small></div>
               </div>
               <div class="patient-strip mono" id="patient-strip">
-                Patient: Elena M. (PT_4821) · Rx: Lisinopril 10mg · Test DOB: 04191978
+                DEMO FIXTURE · PT_4821 · Elena · Lisinopril 10mg · DOB 04191978
               </div>
             </div>
 
@@ -166,27 +175,77 @@
         </div>
       </section>
 
-      <!-- TAB 2: WIRE & TWIML -->
+      <!-- TAB 2: WIRE, TWIML & HMAC-SHA1 VERIFIER -->
       <section class="panel" id="view-wire" role="tabpanel" aria-labelledby="tab-wire">
         <div class="wire-grid">
-          <div class="card">
-            <div class="card-head compact">
-              <div>
-                <h1 class="card-title">Twilio ConversationRelay Wire Inspector</h1>
-                <p class="card-desc">Live RFC-6455 JSON frames: <code class="code-pill">setup</code> <code class="code-pill">prompt</code> <code class="code-pill">interrupt</code> <code class="code-pill">dtmf</code> <code class="code-pill">language</code> <code class="code-pill">text</code> <code class="code-pill">end</code></p>
-              </div>
-              <span class="badge cobalt" id="wire-count-pill">0 FRAMES</span>
-            </div>
-            <div class="wire-log mono" id="wire-log"></div>
-          </div>
-
           <div class="side-stack">
             <div class="card">
               <div class="card-head compact">
+                <div>
+                  <h1 class="card-title">Twilio ConversationRelay Wire Inspector</h1>
+                  <p class="card-desc">Live RFC-6455 JSON frames (<code class="code-pill">setup</code> <code class="code-pill">prompt</code> <code class="code-pill">interrupt</code> <code class="code-pill">dtmf</code> <code class="code-pill">text</code> <code class="code-pill">end</code>)</p>
+                </div>
+                <span class="badge cobalt" id="wire-count-pill">0 FRAMES</span>
+              </div>
+              <div class="filter-bar" role="group" aria-label="Filter ConversationRelay frames">
+                <button type="button" class="filter-chip active" data-wire-filter="all">ALL</button>
+                <button type="button" class="filter-chip" data-wire-filter="setup">setup</button>
+                <button type="button" class="filter-chip" data-wire-filter="prompt">prompt</button>
+                <button type="button" class="filter-chip" data-wire-filter="interrupt">interrupt</button>
+                <button type="button" class="filter-chip" data-wire-filter="dtmf">dtmf</button>
+                <button type="button" class="filter-chip" data-wire-filter="text">text</button>
+                <button type="button" class="filter-chip" data-wire-filter="end">end</button>
+              </div>
+              <div class="wire-log mono" id="wire-log"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head compact">
                 <h2 class="card-title">Verified TwiML Webhook (<code class="code-pill">/twiml</code>)</h2>
-                <span class="badge teal">HMAC-SHA1 READY</span>
+                <span class="badge teal">XML ESCAPED</span>
               </div>
               <pre class="code-box mono" id="twiml-preview"></pre>
+            </div>
+          </div>
+
+          <div class="side-stack">
+            <!-- Deterministic Browser Web Crypto X-Twilio-Signature Inspector -->
+            <div class="card">
+              <div class="card-head compact">
+                <div>
+                  <h2 class="card-title">X-Twilio-Signature HMAC-SHA1 Verifier</h2>
+                  <p class="card-desc">Offline Web Crypto (<code class="code-pill">crypto.subtle</code>) matching server <code class="code-pill">twilio_security.mjs</code> byte-for-byte</p>
+                </div>
+                <span class="badge teal" id="hmac-status-pill">VERIFIED · 200</span>
+              </div>
+
+              <div class="hmac-form">
+                <label class="field-label" for="hmac-url">Webhook / WS URL</label>
+                <input id="hmac-url" type="text" class="text-input mono compact-input" value="https://careline-demo.example.com/twiml" autocomplete="off" />
+
+                <div class="hmac-row-2">
+                  <div>
+                    <label class="field-label" for="hmac-token">Demo Auth Token</label>
+                    <input id="hmac-token" type="text" class="text-input mono compact-input" value="careline_demo_twilio_token_2026" autocomplete="off" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="hmac-sig">X-Twilio-Signature Header</label>
+                    <input id="hmac-sig" type="text" class="text-input mono compact-input" value="" autocomplete="off" />
+                  </div>
+                </div>
+
+                <label class="field-label" for="hmac-params">Sorted Form Params (JSON)</label>
+                <textarea id="hmac-params" class="phi-area mono compact-area" rows="2">{"CallSid":"CA9901842a","From":"+14155550194","To":"+18005550100"}</textarea>
+
+                <div class="hmac-actions">
+                  <button type="button" class="btn btn-cobalt btn-sm" id="btn-hmac-sign">Compute Valid (200)</button>
+                  <button type="button" class="btn btn-crimson btn-sm" id="btn-hmac-tamper">Tamper Param (403)</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hmac-verify">Verify Header</button>
+                </div>
+
+                <div class="hmac-verdict ok mono" id="hmac-verdict">VERIFIED · Constant-time HMAC-SHA1 match (HTTP 200)</div>
+                <div class="hmac-base mono" id="hmac-base-preview">Base: https://careline-demo.example.com/twimlCallSidCA9901842a...</div>
+              </div>
             </div>
 
             <div class="card">
@@ -248,7 +307,7 @@
 
     <footer class="footer-bar">
       <span>CareLine AI · Twilio Voice AI Hackathon (Track 1: Voice AI Agent) · Zero-Dependency Node.js RFC-6455</span>
-      <span class="mono footer-right">Red-Flag 911 Guard · DTMF DOB · EN/ES/VI · MIT</span>
+      <span class="mono footer-right">Red-Flag 911 Guard · DTMF DOB · HMAC-SHA1 · EN/ES/VI · MIT</span>
     </footer>
   </div>
 

@@ -14,10 +14,10 @@ const PATTERNS = [
 ];
 
 export function redactPhi(input, extraSecrets = []) {
-  if (input === null || input === undefined) {
+  if (typeof input !== 'string' || input.length === 0) {
     return { text: '', redactions: 0, categories: [] };
   }
-  let text = String(input);
+  let text = input;
   let redactions = 0;
   const cats = new Set();
 

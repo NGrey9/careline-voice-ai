@@ -266,7 +266,7 @@ export function createCareLineServer({
           return sendJson(res, 200, { ok: true, ...out, handoff: buildFhirHandoff(session) });
         }
         if (body.interrupt === true) {
-          const out = handleInterrupt(session, body.utteranceUntilInterrupt || '');
+          const out = handleInterrupt(session, typeof body.utteranceUntilInterrupt === 'string' ? body.utteranceUntilInterrupt : '');
           return sendJson(res, 200, { ok: true, ...out });
         }
         if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
@@ -400,12 +400,13 @@ export function createCareLineServer({
             activeAbort.abort();
             activeAbort = null;
           }
-          handleInterrupt(session, frame.utteranceUntilInterrupt || '');
+          handleInterrupt(session, typeof frame.utteranceUntilInterrupt === 'string' ? frame.utteranceUntilInterrupt : '');
           return;
         }
 
         if (frame.type === 'dtmf') {
-          const res = handleDtmfDigit(session, String(frame.digit || ''));
+          const digitStr = typeof frame.digit === 'string' ? frame.digit : '';
+          const res = handleDtmfDigit(session, digitStr);
           for (const act of res.actions) conn.sendJson(act);
           return;
         }
@@ -414,7 +415,8 @@ export function createCareLineServer({
           if (activeAbort) activeAbort.abort();
           activeAbort = new AbortController();
           const { signal } = activeAbort;
-          const res = handlePromptTurn(session, String(frame.voicePrompt || ''));
+          const promptStr = typeof frame.voicePrompt === 'string' ? frame.voicePrompt : '';
+          const res = handlePromptTurn(session, promptStr);
           if (!signal.aborted) {
             for (const act of res.actions) conn.sendJson(act);
           }
